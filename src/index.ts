@@ -936,6 +936,75 @@ async function setupV2(ctx: V2Context): Promise<(() => Promise<void>) | void> {
   }
   loadSessionConvIds();
 
+  const providerID = v2.Provider.ID.make(PROVIDER_ID);
+
+  const buildModels = (list: RemoteModel[]) =>
+    list.map((m) => {
+      const base = v2.Model.Info.default(providerID, v2.Model.ID.make(m.id));
+      const variants = toV2Variants(m, settings);
+      return {
+        ...base,
+        name: m.name,
+        limit: {
+          ...base.limit,
+          ...(m.maxInputTokens || m.maxOutputTokens
+            ? { context: m.maxInputTokens ?? 0, output: m.maxOutputTokens ?? 0 }
+            : {}),
+        },
+        capabilities: {
+          ...base.capabilities,
+          ...(m.supportsToolCall !== undefined ? { tools: !!m.supportsToolCall } : {}),
+        },
+        ...(variants
+          ? { variants: variants.map((v) => ({ ...v, id: v2.Model.VariantID.make(v.id) })) }
+          : {}),
+      };
+    });
+
+  const discoverModels = async (): Promise<RemoteModel[]> => {
+    try {
+      const cred = await resolveCredential(ctx);
+      if (!cred?.access) return [];
+      return await Promise.race([
+        fetchRemoteModels(cred.access, supplement),
+        new Promise<RemoteModel[]>((resolve) =>
+          setTimeout(() => resolve([]), DISCOVERY_TIMEOUT_MS),
+        ),
+      ]);
+    } catch {
+      return [];
+    }
+  };
+
+  // provider 注册与刷新：setup 时注册一次；登录/刷新拿到凭证后再调用同一逻辑，
+  // 否则启动时无凭证会一直停留在兜底 auto，必须重启 opencode 才能拿到真实模型。
+  const refreshProvider = async () => {
+    const discovered = await discoverModels();
+    await ctx.provider.transform((editor) => {
+      if (editor.get(PROVIDER_ID)) {
+        // 已有清单时只在发现成功才替换，避免瞬时失败把好清单打回兜底
+        if (discovered.length === 0) return;
+        editor.models.set(PROVIDER_ID, buildModels(discovered));
+        return;
+      }
+      editor.add({
+        info: {
+          ...v2.Provider.Info.empty(providerID),
+          name: "CodeBuddy",
+          activation: "enabled",
+          // SDK 只负责把请求发到 baseURL；真实认证头与模型解析由下方 http.request 拦截层注入
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: {
+            baseURL: `${resolvedServerUrl}/v2`,
+            apiKey: "cli-proxy",
+          },
+          integrationID: v2.Integration.ID.make(PROVIDER_ID),
+        },
+        models: buildModels(discovered.length > 0 ? discovered : [DEFAULT_MODEL]),
+      });
+    });
+  };
+
   // 1) 注册 integration 与 IOA OAuth 登录方法（v2 的 `opencode auth login` 走这里）
   await ctx.integration.transform((editor) => {
     editor.update(PROVIDER_ID, (integration) => {
@@ -969,6 +1038,7 @@ async function setupV2(ctx: V2Context): Promise<(() => Promise<void>) | void> {
             // 同步写回 auth.json（与 refresh 路径一致），避免 connection 存储与文件分叉
             credentialCache = { access: next.access, refresh: next.refresh };
             writeAuthFileCredential({ access: next.access, refresh: next.refresh }, expires);
+            await refreshProvider();
             return next;
           })(),
         };
@@ -988,70 +1058,14 @@ async function setupV2(ctx: V2Context): Promise<(() => Promise<void>) | void> {
         };
         credentialCache = { access: next.access, refresh: String(next.refresh) };
         writeAuthFileCredential({ access: next.access, refresh: String(next.refresh) }, Number(next.expires));
+        await refreshProvider();
         return next;
       },
     });
   });
 
-  // 2) 注册 provider 与模型清单（v1 config hook 的对应物；启动时发现一次，失败用内置兜底）
-  let discovered: RemoteModel[] = [];
-  try {
-    const cred = await resolveCredential(ctx);
-    if (cred?.access) {
-      discovered = await Promise.race([
-        fetchRemoteModels(cred.access, supplement),
-        new Promise<RemoteModel[]>((resolve) =>
-          setTimeout(() => resolve([]), DISCOVERY_TIMEOUT_MS),
-        ),
-      ]);
-    }
-  } catch {
-    // 发现失败：使用兜底清单
-  }
-  if (discovered.length === 0) {
-    discovered = [DEFAULT_MODEL];
-  }
-
-  const providerID = v2.Provider.ID.make(PROVIDER_ID);
-  const models = discovered.map((m) => {
-    const base = v2.Model.Info.default(providerID, v2.Model.ID.make(m.id));
-    const variants = toV2Variants(m, settings);
-    return {
-      ...base,
-      name: m.name,
-      limit: {
-        ...base.limit,
-        ...(m.maxInputTokens || m.maxOutputTokens
-          ? { context: m.maxInputTokens ?? 0, output: m.maxOutputTokens ?? 0 }
-          : {}),
-      },
-      capabilities: {
-        ...base.capabilities,
-        ...(m.supportsToolCall !== undefined ? { tools: !!m.supportsToolCall } : {}),
-      },
-      ...(variants
-        ? { variants: variants.map((v) => ({ ...v, id: v2.Model.VariantID.make(v.id) })) }
-        : {}),
-    };
-  });
-
-  await ctx.provider.transform((editor) => {
-    editor.add({
-      info: {
-        ...v2.Provider.Info.empty(providerID),
-        name: "CodeBuddy",
-        activation: "enabled",
-        // SDK 只负责把请求发到 baseURL；真实认证头与模型解析由下方 http.request 拦截层注入
-        package: "@opencode/ai/providers/openai-compatible",
-        settings: {
-          baseURL: `${resolvedServerUrl}/v2`,
-          apiKey: "cli-proxy",
-        },
-        integrationID: v2.Integration.ID.make(PROVIDER_ID),
-      },
-      models,
-    });
-  });
+  // 2) 注册 provider 与模型清单（v1 config hook 的对应物）
+  await refreshProvider();
 
   // 3) 请求拦截层：完整 CodeBuddy 头 + 模型解析 + 会话级 X-Conversation-ID 复用
   const registrations: V2Registration[] = [];

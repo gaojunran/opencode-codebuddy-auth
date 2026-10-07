@@ -71,7 +71,7 @@ OpenCode 插件，用于 CodeBuddy (IOA) 认证。通过浏览器 OAuth 登录�
 }
 ```
 
-> 插件通过 `config` hook 在启动时动态从 CodeBuddy API (`GET /v3/config`) 获取 craft agent 可用模型，自动注入到 `provider.codebuddy.models`。未登录时 fallback 为 `auto` 默认模型。如需覆盖，可在 `provider.codebuddy.models` 中手动声明，插件不会覆盖已有条目。
+> 插件从 CodeBuddy API (`GET /v3/config`) 动态获取 craft agent 可用模型，自动注入到 `provider.codebuddy.models`：启动时发现一次，**登录 / token 刷新后自动重新发现并刷新列表**（无需重启 OpenCode）。未登录时 fallback 为 `auto` 默认模型。如需覆盖，可在 `provider.codebuddy.models` 中手动声明，插件不会覆盖已有条目。
 
 ## 登录
 
@@ -90,7 +90,7 @@ opencode models codebuddy
 # 交互式选择（OpenCode 内输入 /model 搜索 codebuddy）
 ```
 
-IOA 登录后，config hook 会通过 `GET /v3/config` 实时获取 craft agent 可用模型并自动注入。
+IOA 登录完成后，插件会通过 `GET /v3/config` 重新发现 craft agent 可用模型并刷新 provider —— **登录后模型列表立即更新，无需重启 OpenCode**。（若在服务已启动后才登录，旧版本会一直停留在兜底 `auto`，需重启；现已修复。）
 
 #### craft agent 支持的模型（来自 `/v3/config` 接口，可能随时更新）
 

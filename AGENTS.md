@@ -16,14 +16,14 @@ npm install && npm run build   # tsc 编译到 dist/
 
 - `src/index.ts` 是唯一源文件，导出 `CodeBuddyAuthPlugin`（Plugin 类型）和 default export
 - default export 同时携带 `setup`（opencode v2）与 `server`（v1.18.29+）双入口；v2 API（@opencode/plugin）仅在 setup 内动态 import——v1 运行时无该包，顶层静态引用会让 v1 加载失败
-- v2 机制对应：config hook → `provider.transform(editor.add)`；auth.loader 自定义 fetch → `session.hook("http.request"/"http.response"/"retry")`；auth.methods → `integration.transform(editor.method.update)`
+- v2 机制对应：config hook → `provider.transform`（`refreshProvider`：setup 时 `editor.add` 注册一次，登录/刷新回调里再次调用，用 `editor.models.set` 刷新已有 provider，避免登录后仍停留在兜底 auto 需重启）；auth.loader 自定义 fetch → `session.hook("http.request"/"http.response"/"retry")`；auth.methods → `integration.transform(editor.method.update)`
 - 根目录 `index.ts` 是本地路径加载入口（opencode v2 的 plugins 目录条目解析根 index.ts 直跑 TS）；npm 包消费走 package.json exports → dist/
 - 运行时作为 OpenCode 插件加载，通过自定义 `fetch` 拦截 `/chat/completions` 请求并注入 CodeBuddy 认证 headers
 - `@opencode-ai/plugin` 是 peer dependency，仅开发时安装
 
 ### 核心 Hooks
 
-1. **config** — 启动时从 `~/.local/share/opencode/auth.json` 读取已保存的 access token，调用 `GET /v3/config` 动态获取 craft agent 可用模型，注入到 `config.provider.codebuddy.models`；默认（国内端点）还会额外拉取国际端点 `/v3/config` 的 craft 列表去重合并，并合并内置补充清单（claude / gpt-5.6 系列），使 GPT-5.6/Claude/Gemini 等模型可用（对话仍走主端点）；未登录或获取失败时 fallback 为 `auto` 默认模型；不覆盖用户手动声明的 models
+1. **config** — 从 `~/.local/share/opencode/auth.json` 读取已保存的 access token，调用 `GET /v3/config` 动态获取 craft agent 可用模型，注入到 `config.provider.codebuddy.models`（v2 侧对应 `setupV2` 的 `refreshProvider`：启动注册一次，登录/刷新后再次发现并刷新，不再需要重启）；默认（国内端点）还会额外拉取国际端点 `/v3/config` 的 craft 列表去重合并，并合并内置补充清单（claude / gpt-5.6 系列），使 GPT-5.6/Claude/Gemini 等模型可用（对话仍走主端点）；未登录或获取失败时 fallback 为 `auto` 默认模型；不覆盖用户手动声明的 models
 2. **auth** — IOA OAuth 登录流程（浏览器 → 轮询 token），loader 返回自定义 fetch 拦截请求
 3. **chat.params** — 设置 baseURL
 
