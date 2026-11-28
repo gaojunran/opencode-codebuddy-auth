@@ -94,8 +94,10 @@ interface RemoteModel {
 interface RemoteConfigResponse {
   code: number;
   data?: {
-    agents?: Array<{ name: string; models?: string[] }>;
-    models?: RemoteModel[];
+    agents?: Array<{ name: string; models?: string[] }> | null;
+    // 新版 /v3/config 把 agents 挪到了 data.agent.agents 下，旧版直接放 data.agents
+    agent?: { agents?: Array<{ name: string; models?: string[] }> | null } | null;
+    models?: RemoteModel[] | null;
   };
 }
 
@@ -290,7 +292,8 @@ async function fetchCraftModels(
   if (body.code !== 0 || !body.data) return [];
   const allModels = body.data.models || [];
   const modelMap = new Map(allModels.map((m) => [m.id, m]));
-  const craftAgent = (body.data.agents || []).find((a) => a.name === CONFIG.agentIntent);
+  const agents = body.data.agents || body.data.agent?.agents || [];
+  const craftAgent = agents.find((a) => a.name === CONFIG.agentIntent);
   const craftIds = craftAgent?.models || [];
   return craftIds.map((id) => modelMap.get(id)).filter((m): m is RemoteModel => !!m?.supportsToolCall);
 }
@@ -300,11 +303,12 @@ async function fetchRemoteModels(
   supplement: RemoteModel[],
 ): Promise<RemoteModel[]> {
   const primary = await fetchCraftModels(accessToken, resolvedServerUrl, resolvedDomain);
-  if (primary.length === 0) return [DEFAULT_MODEL];
-  let result = primary;
+  // 远端清单可能拉不到（/v3/config 改版后返回 models:null）。此时不能直接 return，
+  // 否则下面的 supplement（内置 EXTRA_MODELS 或用户 extraModels）会被整段丢掉，只剩 auto。
+  let result = primary.length === 0 ? [DEFAULT_MODEL] : primary;
   // 国际端点列表里含 gpt-5.6/gemini 等国内端点 craft 列表未暴露的模型；
   // 这些模型在国内端点后端同样可用（已实测），故合并补充。若主端点已是国际版则无需合并。
-  if (!resolvedServerUrl.includes("codebuddy.ai")) {
+  if (primary.length > 0 && !resolvedServerUrl.includes("codebuddy.ai")) {
     const intl = await fetchCraftModels(
       accessToken,
       "https://www.codebuddy.ai",
@@ -316,7 +320,9 @@ async function fetchRemoteModels(
   // 补充 /v3/config 未暴露、但后端实测可用的模型（默认 claude 清单或用户 extraModels 配置）
   const seen = new Set(result.map((m) => m.id));
   for (const m of supplement) {
-    if (!seen.has(m.id)) result.push(m);
+    if (seen.has(m.id)) continue;
+    seen.add(m.id); // 补充清单自身也可能有重复 id（例如用户 extraModels 写重）
+    result.push(m);
   }
   return result;
 }
