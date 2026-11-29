@@ -276,6 +276,7 @@ async function fetchCraftModels(
     "Content-Type": "application/json",
     "X-Requested-With": "XMLHttpRequest",
     Authorization: `Bearer ${accessToken}`,
+    ...identityHeaders(accessToken),
     "X-Agent-Intent": CONFIG.agentIntent,
     "X-IDE-Type": CONFIG.ideType,
     "X-IDE-Name": CONFIG.ideName,
@@ -357,6 +358,10 @@ function resolveEnterpriseId(accessToken: string): string {
   if (CONFIG.enterpriseId) return CONFIG.enterpriseId;
   const p = decodeJwtPayload(accessToken);
   if (!p) return "";
+  // 优先 JWT 上的 enterprise_id：/v3/config 按它下发企业模型目录（实测同一账号
+  // 带 enterprise_id 有 43 个模型 / 36 个 craft，退化成 group-admin 的组 ID 只有 25 / 17）。
+  const direct = p.enterprise_id || p.enterpriseId || p.ent_id || p.entId || "";
+  if (direct) return direct;
   const roles = p.realm_access?.roles || p.resource_access?.account?.roles;
   if (roles) {
     for (const r of roles) {
@@ -364,13 +369,26 @@ function resolveEnterpriseId(accessToken: string): string {
       if (m?.[1]) return m[1];
     }
   }
-  return p.enterprise_id || p.enterpriseId || p.ent_id || p.entId || "";
+  return "";
 }
 
 function resolveUserId(accessToken: string): string {
   if (CONFIG.userId) return CONFIG.userId;
   const p = decodeJwtPayload(accessToken);
   return p?.user_id || p?.userId || p?.uid || p?.sub || "";
+}
+
+// /v3/config 只在带身份头时才下发模型目录（缺 X-User-Id 直接返回 models:null，
+// 客户端就只能拿到兜底的 auto）。与对话请求复用同一套解析，避免两处身份不一致。
+function identityHeaders(accessToken: string): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const tenantId = resolveTenantId(accessToken);
+  const enterpriseId = resolveEnterpriseId(accessToken);
+  const userId = resolveUserId(accessToken);
+  if (tenantId) headers["X-Tenant-Id"] = tenantId;
+  if (enterpriseId) headers["X-Enterprise-Id"] = enterpriseId;
+  if (userId) headers["X-User-Id"] = userId;
+  return headers;
 }
 
 function resolveModel(inputModel?: string): string {
@@ -404,9 +422,6 @@ function buildAuthHeaders(
   modelId?: string,
   conversationIdOverride?: string,
 ): Record<string, string> {
-  const tenantId = resolveTenantId(accessToken);
-  const enterpriseId = resolveEnterpriseId(accessToken);
-  const userId = resolveUserId(accessToken);
   // 同一会话内复用 chat.headers 注入的会话级 conversation id，否则每次请求新建
   const conversationId = conversationIdOverride ?? generateTraceId();
   const messageId = generateTraceId();
@@ -432,6 +447,7 @@ function buildAuthHeaders(
     "X-Env-ID": CONFIG.envId,
     "X-Domain": resolvedDomain,
     "X-Product": CONFIG.product,
+    ...identityHeaders(accessToken),
     "User-Agent": `${CONFIG.ideName}/${CONFIG.ideVersion} CodeBuddy/${CONFIG.appVersion}`,
     b3: `${traceId}-${spanId}-1-${parentSpanId}`,
     "X-B3-TraceId": traceId,
@@ -440,9 +456,6 @@ function buildAuthHeaders(
     "X-B3-Sampled": "1",
   };
 
-  if (tenantId) headers["X-Tenant-Id"] = tenantId;
-  if (enterpriseId) headers["X-Enterprise-Id"] = enterpriseId;
-  if (userId) headers["X-User-Id"] = userId;
   if (modelId) headers["X-Model-ID"] = modelId;
 
   return headers;
